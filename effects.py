@@ -1034,6 +1034,109 @@ class ConfettiEffect:
             cv2.fillConvexPoly(canvas, pts, col, cv2.LINE_AA)
 
 
+class SnowEffect:
+    """Dual-layer winter snowfall behind and in front of segmented people."""
+
+    DURATION = 6.5
+
+    def __init__(self) -> None:
+        self.remaining = 0.0
+        self.age = 0.0
+        self._flakes_bg: list[list[float]] = []
+        self._flakes_fg: list[list[float]] = []
+        self._initialized_dims: tuple[int, int] | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.remaining > 0.0
+
+    def trigger(self) -> None:
+        if self.remaining <= 0.0:
+            self.age = 0.0
+        self.remaining = self.DURATION
+
+    def clear(self) -> None:
+        self.remaining = 0.0
+
+    def _ensure_flakes(self, w: int, h: int) -> None:
+        if self._initialized_dims == (w, h) and self._flakes_bg:
+            return
+        self._initialized_dims = (w, h)
+        # [x, y, vy, radius, sway_amp, sway_freq, phase, brightness]
+        self._flakes_bg = [
+            [
+                random.uniform(0, w),
+                random.uniform(0, h),
+                random.uniform(55.0, 105.0),
+                random.uniform(1.6, 3.0),
+                random.uniform(12.0, 26.0),
+                random.uniform(1.2, 2.5),
+                random.uniform(0.0, math.tau),
+                random.randint(195, 240),
+            ]
+            for _ in range(110)
+        ]
+        self._flakes_fg = [
+            [
+                random.uniform(0, w),
+                random.uniform(0, h),
+                random.uniform(100.0, 165.0),
+                random.uniform(3.2, 5.4),
+                random.uniform(18.0, 38.0),
+                random.uniform(1.5, 3.0),
+                random.uniform(0.0, math.tau),
+                random.randint(230, 255),
+            ]
+            for _ in range(55)
+        ]
+
+    def _step_flakes(self, flakes: list[list[float]], dt: float, w: int, h: int) -> None:
+        for f in flakes:
+            f[1] += f[2] * dt
+            f[0] += math.sin(self.age * f[5] + f[6]) * f[4] * dt
+            if f[1] - f[3] > h:
+                f[1] = random.uniform(-25.0, -5.0)
+                f[0] = random.uniform(0.0, float(w))
+            elif f[0] < -15.0:
+                f[0] = float(w + 10)
+            elif f[0] > w + 15.0:
+                f[0] = -10.0
+
+    def update(self, dt: float, frame_w: int, frame_h: int) -> None:
+        if not self.active:
+            return
+        self._ensure_flakes(frame_w, frame_h)
+        self.remaining = max(0.0, self.remaining - dt)
+        self.age += dt
+        self._step_flakes(self._flakes_bg, dt, frame_w, frame_h)
+        self._step_flakes(self._flakes_fg, dt, frame_w, frame_h)
+
+    def strength(self) -> float:
+        if not self.active:
+            return 0.0
+        fade_in = min(1.0, self.age / 0.45)
+        fade_out = min(1.0, self.remaining / 0.75)
+        return fade_in * fade_out
+
+    def draw_layer(self, canvas: np.ndarray, foreground: bool) -> None:
+        s = self.strength()
+        if s <= 0.01:
+            return
+        flakes = self._flakes_fg if foreground else self._flakes_bg
+        overlay = canvas.copy()
+        for x, y, _, radius, _, _, _, bright in flakes:
+            cx, cy = int(x), int(y)
+            r = max(1, int(round(radius)))
+            b = int(min(255, bright))
+            halo = (b, int(b * 0.96), int(b * 0.90))
+            if r >= 3:
+                cv2.circle(overlay, (cx, cy), r + 1, halo, -1, cv2.LINE_AA)
+            cv2.circle(overlay, (cx, cy), r, (255, 255, 255), -1, cv2.LINE_AA)
+
+        alpha = (0.78 if foreground else 0.52) * s
+        cv2.addWeighted(overlay, alpha, canvas, 1.0 - alpha, 0.0, dst=canvas)
+
+
 class EffectsManager:
     """Coordinates gesture effects and composites them with person segmentation."""
 
@@ -1044,6 +1147,7 @@ class EffectsManager:
         self.lasers = LaserEffect()
         self.balloons = BalloonsEffect()
         self.confetti = ConfettiEffect()
+        self.snow = SnowEffect()
         self._last_size: tuple[int, int] = (1280, 720)
         self._cloud_grad_cache: dict[int, np.ndarray] = {}
 
@@ -1063,6 +1167,8 @@ class EffectsManager:
             self.balloons.trigger()
         elif name == "confetti":
             self.confetti.trigger()
+        elif name == "snow":
+            self.snow.trigger()
 
     def clear(self) -> None:
         self.rain.clear()
@@ -1071,6 +1177,7 @@ class EffectsManager:
         self.lasers.clear()
         self.balloons.clear()
         self.confetti.clear()
+        self.snow.clear()
 
     def active_effect_names(self) -> list[str]:
         names: list[str] = []
@@ -1086,6 +1193,8 @@ class EffectsManager:
             names.append("Balloons")
         if self.confetti.active:
             names.append("Confetti")
+        if self.snow.active:
+            names.append("Snow")
         return names
 
     def update(self, dt: float, frame_w: int, frame_h: int) -> None:
@@ -1097,6 +1206,7 @@ class EffectsManager:
         self.lasers.update(dt)
         self.balloons.update(dt, frame_w, frame_h)
         self.confetti.update(dt, frame_w, frame_h)
+        self.snow.update(dt, frame_w, frame_h)
 
     def _get_cloud_grad(self, height: int) -> np.ndarray:
         grad = self._cloud_grad_cache.get(height)
@@ -1141,13 +1251,14 @@ class EffectsManager:
         lasers_active = self.lasers.active
         balloons_active = self.balloons.active
         confetti_active = self.confetti.active
+        snow_active = self.snow.active
 
         # Zero-cost fast path when idle
-        if not (rain_active or hearts_active or fw_active or lasers_active or balloons_active or confetti_active):
+        if not (rain_active or hearts_active or fw_active or lasers_active or balloons_active or confetti_active or snow_active):
             return frame_bgr
 
         # Foreground-only fast path (skip full-frame segmentation float blending)
-        if not (rain_active or fw_active or lasers_active):
+        if not (rain_active or fw_active or lasers_active or snow_active):
             out = frame_bgr.copy()
             heart_glow = self.hearts.glow_strength()
             if heart_glow > 0.01:
@@ -1172,6 +1283,14 @@ class EffectsManager:
             bg = self._apply_rain_grade(bg, rain_s, self.rain._flash, is_bg=True)
             fg = self._apply_rain_grade(fg, rain_s, self.rain._flash, is_bg=False)
             self.rain.draw_layer(bg, foreground=False)
+
+        if snow_active:
+            snow_s = self.snow.strength()
+            if snow_s > 0.01:
+                # Subtle cool winter blue-white tint on the background
+                bg = cv2.convertScaleAbs(bg, alpha=1.0 - 0.14 * snow_s, beta=0)
+                cv2.add(bg, (int(28.0 * snow_s), int(14.0 * snow_s), int(6.0 * snow_s), 0), dst=bg)
+                self.snow.draw_layer(bg, foreground=False)
 
         bg_darken = max(self.fireworks.darken_strength() * 0.72, self.lasers.strength() * 0.78)
         if bg_darken > 0.01:
@@ -1200,6 +1319,9 @@ class EffectsManager:
         # 3. Foreground effects (in front of people)
         if rain_active:
             self.rain.draw_layer(out, foreground=True)
+
+        if snow_active:
+            self.snow.draw_layer(out, foreground=True)
 
         if balloons_active:
             self.balloons.draw(out)
