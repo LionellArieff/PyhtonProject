@@ -178,16 +178,18 @@ def draw_hud(
     lines = [
         f"FPS: {fps:4.1f}  |  Effects: {effect_text}",
         f"Gesture: {gesture_text}",
-        f"[1] Rain  [2] Hearts  [3] Fireworks  [4] Lasers  [C] Clear  [H] Hands:{'ON' if show_hands else 'OFF'}  [M] Mask:{'ON' if show_mask else 'OFF'}  [Q] Quit",
+        "[1] Rain  [2] Hearts  [3] Fireworks  [4] Lasers  [5] Balloons  [6] Confetti  [7] Snow",
+        f"[C] Clear  [H] Hands:{'ON' if show_hands else 'OFF'}  [M] Mask:{'ON' if show_mask else 'OFF'}  [Q] Quit",
     ]
 
     overlay = frame.copy()
-    cv2.rectangle(overlay, (10, 10), (min(frame.shape[1] - 10, 740), 86), (18, 18, 22), -1)
+    cv2.rectangle(overlay, (10, 10), (min(frame.shape[1] - 10, 740), 106), (18, 18, 22), -1)
     cv2.addWeighted(overlay, 0.58, frame, 0.42, 0.0, dst=frame)
 
     cv2.putText(frame, lines[0], (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (120, 255, 170), 1, cv2.LINE_AA)
     cv2.putText(frame, lines[1], (20, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.54, (255, 225, 130), 1, cv2.LINE_AA)
     cv2.putText(frame, lines[2], (20, 76), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (215, 215, 225), 1, cv2.LINE_AA)
+    cv2.putText(frame, lines[3], (20, 96), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (195, 210, 225), 1, cv2.LINE_AA)
 
 
 def draw_black_frame_warning(frame: cv2.typing.MatLike) -> None:
@@ -333,6 +335,12 @@ def main() -> int:
                 effects.trigger("fireworks")
             elif key == ord("4"):
                 effects.trigger("lasers")
+            elif key == ord("5"):
+                effects.trigger("balloons")
+            elif key == ord("6"):
+                effects.trigger("confetti")
+            elif key == ord("7"):
+                effects.trigger("snow")
             elif key in (ord("c"), ord("C")):
                 effects.clear()
             elif key in (ord("h"), ord("H")):
