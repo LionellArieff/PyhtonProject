@@ -98,6 +98,26 @@ def _is_rock_on(lm: list[Any]) -> bool:
     return index_up and pinky_up and middle_curled and ring_curled
 
 
+def _is_peace_sign(lm: list[Any]) -> bool:
+    index_up = _is_finger_extended(lm, 8, 6, 5)
+    middle_up = _is_finger_extended(lm, 12, 10, 9)
+    ring_curled = _is_finger_curled(lm, 16, 14, 13) or lm[16].y > lm[14].y
+    pinky_curled = _is_finger_curled(lm, 20, 18, 17) or lm[20].y > lm[18].y
+    spread = _dist2d(lm[8], lm[12]) > _hand_scale(lm) * 0.16
+    return index_up and middle_up and ring_curled and pinky_curled and spread
+
+
+def _is_open_palm(lm: list[Any]) -> bool:
+    all_four_up = (
+        _is_finger_extended(lm, 8, 6, 5)
+        and _is_finger_extended(lm, 12, 10, 9)
+        and _is_finger_extended(lm, 16, 14, 13)
+        and _is_finger_extended(lm, 20, 18, 17)
+    )
+    thumb_spread = _dist2d(lm[4], lm[5]) > _hand_scale(lm) * 0.32
+    return all_four_up and thumb_spread
+
+
 def _detect_heart_pairs(
     hands: list[list[Any]],
     frame_w: int,
@@ -214,6 +234,8 @@ class GestureDetector:
         thumbs_up_count = 0
         thumbs_down_count = 0
         rock_on_count = 0
+        peace_count = 0
+        open_palm_count = 0
 
         for idx, lm in enumerate(hands):
             if idx in heart_indices:
@@ -224,12 +246,19 @@ class GestureDetector:
                 thumbs_down_count += 1
             elif _is_rock_on(lm):
                 rock_on_count += 1
+            elif _is_peace_sign(lm):
+                peace_count += 1
+            elif _is_open_palm(lm):
+                open_palm_count += 1
 
         states = {
             "rain": thumbs_down_count >= 2,
             "hearts": len(heart_centers) >= 1,
             "fireworks": thumbs_up_count >= 2,
             "lasers": rock_on_count >= 2,
+            "balloons": peace_count == 1,
+            "confetti": peace_count >= 2,
+            "snow": open_palm_count >= 2,
         }
 
         triggered: list[str] = []
@@ -256,6 +285,16 @@ class GestureDetector:
             labels.append(f"Rock On x{rock_on_count}")
         elif rock_on_count == 1:
             labels.append("Rock On (1/2)")
+
+        if states["balloons"]:
+            labels.append("Peace Sign")
+        elif states["confetti"]:
+            labels.append(f"Double Peace x{peace_count}")
+
+        if states["snow"]:
+            labels.append(f"Open Palms x{open_palm_count}")
+        elif open_palm_count == 1:
+            labels.append("Open Palm (1/2)")
 
         return DetectionResult(
             hand_landmarks=hands,
