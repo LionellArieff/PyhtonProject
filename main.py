@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
+from pathlib import Path
 import sys
 import time
 
@@ -16,6 +18,7 @@ from segmentation import PersonSegmenter
 
 WINDOW_NAME = "Gesture Reactions (FaceTime Style)"
 INFER_MAX_WIDTH = 640
+CAPTURES_DIR = Path(__file__).resolve().parent / "captures"
 
 
 def parse_args() -> argparse.Namespace:
@@ -163,6 +166,90 @@ def open_capture(args: argparse.Namespace) -> tuple[cv2.VideoCapture, bool]:
     return selected_cap, True
 
 
+def save_screenshot(frame: np.ndarray, output_dir: Path = CAPTURES_DIR) -> Path:
+    """Save a PNG screenshot of the current frame and return its path."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+    out_path = output_dir / f"reaction_{stamp}.png"
+    if not cv2.imwrite(str(out_path), frame):
+        raise RuntimeError(f"Failed to write screenshot to {out_path}")
+    return out_path
+
+
+class VideoRecorder:
+    """Lightweight MP4 video recorder using OpenCV VideoWriter."""
+
+    def __init__(self) -> None:
+        self._writer: cv2.VideoWriter | None = None
+        self._path: Path | None = None
+        self._started_at: float = 0.0
+
+    @property
+    def is_recording(self) -> bool:
+        return self._writer is not None
+
+    def elapsed_seconds(self) -> float:
+        if not self.is_recording:
+            return 0.0
+        return max(0.0, time.perf_counter() - self._started_at)
+
+    def start(
+        self,
+        frame_w: int,
+        frame_h: int,
+        fps: float = 25.0,
+        output_dir: Path = CAPTURES_DIR,
+    ) -> Path:
+        if self.is_recording:
+            self.stop()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_path = output_dir / f"recording_{stamp}.mp4"
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        writer = cv2.VideoWriter(str(out_path), fourcc, max(10.0, float(fps)), (frame_w, frame_h))
+        if not writer.isOpened():
+            writer.release()
+            raise RuntimeError(f"Failed to open VideoWriter for {out_path}")
+        self._writer = writer
+        self._path = out_path
+        self._started_at = time.perf_counter()
+        return out_path
+
+    def write(self, frame: np.ndarray) -> None:
+        if self._writer is not None:
+            self._writer.write(frame)
+
+    def stop(self) -> Path | None:
+        if self._writer is None:
+            return None
+        self._writer.release()
+        self._writer = None
+        saved = self._path
+        self._path = None
+        return saved
+
+
+def draw_recording_badge(frame: cv2.typing.MatLike, elapsed_s: float) -> None:
+    """Draw a pulsing red REC MM:SS pill in the top-right corner."""
+    fw = frame.shape[1]
+    mins, secs = divmod(int(elapsed_s), 60)
+    label = f"REC {mins:02d}:{secs:02d}"
+    box_w = 128
+    x2 = fw - 14
+    x1 = max(10, x2 - box_w)
+    y1, y2 = 14, 46
+
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (x1, y1), (x2, y2), (24, 24, 30), -1)
+    cv2.addWeighted(overlay, 0.72, frame, 0.28, 0.0, dst=frame)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), (70, 70, 230), 1)
+
+    pulse_on = int(elapsed_s * 2.0) % 2 == 0
+    dot_color = (60, 60, 255) if pulse_on else (40, 40, 150)
+    cv2.circle(frame, (x1 + 18, (y1 + y2) // 2), 6, dot_color, -1, cv2.LINE_AA)
+    cv2.putText(frame, label, (x1 + 32, y2 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (240, 240, 245), 1, cv2.LINE_AA)
+
+
 def draw_hud(
     frame: cv2.typing.MatLike,
     fps: float,
@@ -170,6 +257,7 @@ def draw_hud(
     active_effects: list[str],
     show_hands: bool,
     show_mask: bool,
+    status_message: str = "",
 ) -> None:
     """Draw a clean, compact top-left status HUD and hotkey guide."""
     effect_text = ", ".join(active_effects) if active_effects else "None"
@@ -178,18 +266,21 @@ def draw_hud(
     lines = [
         f"FPS: {fps:4.1f}  |  Effects: {effect_text}",
         f"Gesture: {gesture_text}",
-        "[1] Rain  [2] Hearts  [3] Fireworks  [4] Lasers  [5] Balloons  [6] Confetti  [7] Snow",
-        f"[C] Clear  [H] Hands:{'ON' if show_hands else 'OFF'}  [M] Mask:{'ON' if show_mask else 'OFF'}  [Q] Quit",
+        "[1] Rain [2] Hearts [3] Fireworks [4] Lasers [5] Balloons [6] Confetti [7] Snow [8] Sparkles [9] Matrix",
+        f"[S] Shot  [R] Rec  [C] Clear  [H] Hands:{'ON' if show_hands else 'OFF'}  [M] Mask:{'ON' if show_mask else 'OFF'}  [Q] Quit",
     ]
 
+    box_h = 128 if status_message else 108
     overlay = frame.copy()
-    cv2.rectangle(overlay, (10, 10), (min(frame.shape[1] - 10, 740), 106), (18, 18, 22), -1)
+    cv2.rectangle(overlay, (10, 10), (min(frame.shape[1] - 10, 820), box_h), (18, 18, 22), -1)
     cv2.addWeighted(overlay, 0.58, frame, 0.42, 0.0, dst=frame)
 
     cv2.putText(frame, lines[0], (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (120, 255, 170), 1, cv2.LINE_AA)
     cv2.putText(frame, lines[1], (20, 54), cv2.FONT_HERSHEY_SIMPLEX, 0.54, (255, 225, 130), 1, cv2.LINE_AA)
-    cv2.putText(frame, lines[2], (20, 76), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (215, 215, 225), 1, cv2.LINE_AA)
-    cv2.putText(frame, lines[3], (20, 96), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (195, 210, 225), 1, cv2.LINE_AA)
+    cv2.putText(frame, lines[2], (20, 76), cv2.FONT_HERSHEY_SIMPLEX, 0.41, (215, 215, 225), 1, cv2.LINE_AA)
+    cv2.putText(frame, lines[3], (20, 96), cv2.FONT_HERSHEY_SIMPLEX, 0.41, (195, 210, 225), 1, cv2.LINE_AA)
+    if status_message:
+        cv2.putText(frame, status_message, (20, 118), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (130, 245, 255), 1, cv2.LINE_AA)
 
 
 def draw_black_frame_warning(frame: cv2.typing.MatLike) -> None:
@@ -259,6 +350,10 @@ def main() -> int:
     start_time = prev_time
     fps = 0.0
     black_streak = 0
+    recorder = VideoRecorder()
+    toast_text = ""
+    toast_until = 0.0
+    flash_until = 0.0
 
     try:
         while True:
@@ -308,12 +403,19 @@ def main() -> int:
             if show_hands and detection.hand_landmarks:
                 detector.draw_landmarks(output, detection.hand_landmarks)
 
+            if recorder.is_recording:
+                recorder.write(output)
+
             if show_mask:
                 segmenter.draw_mask_pip(output, person_mask)
 
             if black_streak > 15:
                 draw_black_frame_warning(output)
 
+            if now < flash_until:
+                cv2.add(output, (60, 60, 60, 0), dst=output)
+
+            active_toast = toast_text if now < toast_until else ""
             draw_hud(
                 output,
                 fps=fps,
@@ -321,7 +423,11 @@ def main() -> int:
                 active_effects=effects.active_effect_names(),
                 show_hands=show_hands,
                 show_mask=show_mask,
+                status_message=active_toast,
             )
+
+            if recorder.is_recording:
+                draw_recording_badge(output, recorder.elapsed_seconds())
 
             cv2.imshow(WINDOW_NAME, output)
             key = cv2.waitKey(1) & 0xFF
@@ -341,6 +447,26 @@ def main() -> int:
                 effects.trigger("confetti")
             elif key == ord("7"):
                 effects.trigger("snow")
+            elif key == ord("8"):
+                effects.trigger("sparkles")
+            elif key == ord("9"):
+                effects.trigger("matrix")
+            elif key in (ord("s"), ord("S")):
+                saved_path = save_screenshot(output)
+                toast_text = f"Saved screenshot: {saved_path.name}"
+                toast_until = now + 2.5
+                flash_until = now + 0.12
+                print(f"[capture] {toast_text}")
+            elif key in (ord("r"), ord("R")):
+                if recorder.is_recording:
+                    rec_path = recorder.stop()
+                    toast_text = f"Saved recording: {rec_path.name}" if rec_path else "Recording stopped"
+                else:
+                    rec_fps = fps if fps >= 10.0 else 25.0
+                    rec_path = recorder.start(fw, fh, fps=rec_fps)
+                    toast_text = f"Recording started: {rec_path.name}"
+                toast_until = now + 2.5
+                print(f"[capture] {toast_text}")
             elif key in (ord("c"), ord("C")):
                 effects.clear()
             elif key in (ord("h"), ord("H")):
@@ -348,6 +474,7 @@ def main() -> int:
             elif key in (ord("m"), ord("M")):
                 show_mask = not show_mask
     finally:
+        recorder.stop()
         cap.release()
         segmenter.close()
         detector.close()

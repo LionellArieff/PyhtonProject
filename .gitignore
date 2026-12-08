@@ -4,3 +4,4 @@
 venv/
 models/*.task
 models/*.tflite
+captures/
