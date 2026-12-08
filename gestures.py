@@ -118,6 +118,27 @@ def _is_open_palm(lm: list[Any]) -> bool:
     return all_four_up and thumb_spread
 
 
+def _is_ok_sign(lm: list[Any]) -> bool:
+    pinch = _dist2d(lm[4], lm[8]) < _hand_scale(lm) * 0.42
+    three_up = (
+        _is_finger_extended(lm, 12, 10, 9)
+        and _is_finger_extended(lm, 16, 14, 13)
+        and _is_finger_extended(lm, 20, 18, 17)
+    )
+    return pinch and three_up
+
+
+def _is_pointing_up(lm: list[Any]) -> bool:
+    index_up = _is_finger_extended(lm, 8, 6, 5)
+    others_curled = (
+        (_is_finger_curled(lm, 12, 10, 9) or lm[12].y > lm[10].y)
+        and (_is_finger_curled(lm, 16, 14, 13) or lm[16].y > lm[14].y)
+        and (_is_finger_curled(lm, 20, 18, 17) or lm[20].y > lm[18].y)
+    )
+    thumb_tucked = lm[4].y >= lm[5].y - 0.02 or _dist2d(lm[4], lm[5]) < _hand_scale(lm) * 0.65
+    return index_up and others_curled and thumb_tucked
+
+
 def _detect_heart_pairs(
     hands: list[list[Any]],
     frame_w: int,
@@ -236,6 +257,8 @@ class GestureDetector:
         rock_on_count = 0
         peace_count = 0
         open_palm_count = 0
+        ok_sign_count = 0
+        pointing_up_count = 0
 
         for idx, lm in enumerate(hands):
             if idx in heart_indices:
@@ -244,10 +267,14 @@ class GestureDetector:
                 thumbs_up_count += 1
             elif _is_thumbs_down(lm):
                 thumbs_down_count += 1
+            elif _is_ok_sign(lm):
+                ok_sign_count += 1
             elif _is_rock_on(lm):
                 rock_on_count += 1
             elif _is_peace_sign(lm):
                 peace_count += 1
+            elif _is_pointing_up(lm):
+                pointing_up_count += 1
             elif _is_open_palm(lm):
                 open_palm_count += 1
 
@@ -259,6 +286,8 @@ class GestureDetector:
             "balloons": peace_count == 1,
             "confetti": peace_count >= 2,
             "snow": open_palm_count >= 2,
+            "sparkles": ok_sign_count >= 1,
+            "matrix": pointing_up_count >= 2,
         }
 
         triggered: list[str] = []
@@ -295,6 +324,15 @@ class GestureDetector:
             labels.append(f"Open Palms x{open_palm_count}")
         elif open_palm_count == 1:
             labels.append("Open Palm (1/2)")
+
+        if states["sparkles"]:
+            suffix = f" x{ok_sign_count}" if ok_sign_count > 1 else ""
+            labels.append(f"OK Sign{suffix}")
+
+        if states["matrix"]:
+            labels.append(f"Point Up x{pointing_up_count}")
+        elif pointing_up_count == 1:
+            labels.append("Point Up (1/2)")
 
         return DetectionResult(
             hand_landmarks=hands,
