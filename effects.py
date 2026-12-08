@@ -76,20 +76,20 @@ def _blend_bgra_sprite(
     if opacity <= 0.01:
         return
 
-    target_size = sprite_bgr_f.shape[0]
+    target_h, target_w = sprite_bgr_f.shape[:2]
     ch, cw = canvas.shape[:2]
-    x1 = cx - target_size // 2
-    y1 = cy - target_size // 2
-    x2 = x1 + target_size
-    y2 = y1 + target_size
+    x1 = cx - target_w // 2
+    y1 = cy - target_h // 2
+    x2 = x1 + target_w
+    y2 = y1 + target_h
 
     if x2 <= 0 or y2 <= 0 or x1 >= cw or y1 >= ch:
         return
 
     sx1 = max(0, -x1)
     sy1 = max(0, -y1)
-    sx2 = target_size - max(0, x2 - cw)
-    sy2 = target_size - max(0, y2 - ch)
+    sx2 = target_w - max(0, x2 - cw)
+    sy2 = target_h - max(0, y2 - ch)
 
     dx1 = max(0, x1)
     dy1 = max(0, y1)
@@ -682,6 +682,197 @@ class LaserEffect:
         cv2.addWeighted(bg_canvas, 1.0, glow, 0.9, 0.0, dst=bg_canvas)
 
 
+BALLOON_COLORS: tuple[tuple[int, int, int], ...] = (
+    (60, 55, 245),    # Red
+    (60, 225, 255),   # Sunny Yellow
+    (250, 185, 55),   # Sky Blue
+    (145, 235, 85),   # Mint Green
+    (175, 85, 255),   # Hot Pink
+    (235, 95, 195),   # Purple
+    (55, 145, 255),   # Orange
+)
+
+
+def create_glossy_balloon_sprite(
+    color_bgr: tuple[int, int, int],
+    width: int = 96,
+    height: int = 116,
+) -> np.ndarray:
+    """Procedurally generate a glossy 3D party balloon BGRA sprite with knot."""
+    xs = np.linspace(-1.22, 1.22, width, dtype=np.float32)
+    ys = np.linspace(-1.20, 1.46, height, dtype=np.float32)
+    xx, yy = np.meshgrid(xs, ys)
+
+    # Slightly tapered pear-like oval for the balloon body
+    taper = 1.0 - 0.14 * np.clip(yy, -1.0, 1.0)
+    rx = xx / np.maximum(0.55, taper)
+    ry = yy / 1.06
+    body_sdf = np.sqrt(rx * rx + ry * ry) - 0.96
+
+    # Small triangular knot at bottom (yy in [0.98, 1.18])
+    knot_y = (yy - 0.98) / 0.20
+    knot_half_w = 0.04 + 0.12 * np.clip(knot_y, 0.0, 1.0)
+    knot_mask = (knot_y >= 0.0) & (knot_y <= 1.0) & (np.abs(xx) <= knot_half_w)
+    knot_sdf = np.where(knot_mask, -0.04, 0.25)
+
+    sdf = np.minimum(body_sdf, knot_sdf)
+    edge_w = 2.6 / width * 2.4
+    alpha = np.clip(0.5 - sdf / edge_w, 0.0, 1.0)
+
+    # 3D spherical lighting across balloon surface
+    r2 = np.clip(rx * rx + ry * ry, 0.0, 0.98)
+    nz = np.sqrt(np.clip(1.0 - r2, 0.02, 1.0))
+    nx = rx
+    ny = -ry  # Flip y so up is positive for lighting
+    n_len = np.sqrt(nx * nx + ny * ny + nz * nz) + 1e-6
+    nx /= n_len
+    ny /= n_len
+    nz /= n_len
+
+    diffuse = np.clip(nx * (-0.42) + ny * 0.52 + nz * 0.74, 0.0, 1.0)
+    spec_dot = np.clip(nx * (-0.24) + ny * 0.30 + nz * 0.92, 0.0, 1.0)
+    specular = spec_dot ** 26
+    lobe_hl = np.exp(-(((xx + 0.36) / 0.22) ** 2 + ((yy + 0.38) / 0.28) ** 2) * 2.4)
+    gloss = np.clip(specular * 0.70 + lobe_hl * 0.65, 0.0, 1.0)
+
+    rim = np.clip(r2 ** 2, 0.0, 1.0) * 0.22
+    base = np.array(color_bgr, dtype=np.float32)
+
+    bgra = np.zeros((height, width, 4), dtype=np.uint8)
+    for c in range(3):
+        shade = base[c] * (0.34 + 0.78 * diffuse + rim) + 235.0 * gloss
+        bgra[..., c] = np.clip(shade, 0, 255).astype(np.uint8)
+    bgra[..., 3] = np.clip(alpha * 255.0, 0, 255).astype(np.uint8)
+    return bgra
+
+
+@dataclass
+class _BalloonParticle:
+    x: float
+    y: float
+    vy: float
+    width: int
+    color_idx: int
+    age: float
+    sway_amp: float
+    sway_freq: float
+    sway_phase: float
+    string_len: float
+
+
+class BalloonsEffect:
+    """Colorful glossy 3D party balloons rising smoothly with waving strings."""
+
+    DURATION = 6.5
+
+    def __init__(self) -> None:
+        self._base_sprites = [create_glossy_balloon_sprite(c) for c in BALLOON_COLORS]
+        self._sprite_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+        self._particles: list[_BalloonParticle] = []
+        self.remaining = 0.0
+        self.age = 0.0
+        self._spawn_accum = 0.0
+        self._last_size: tuple[int, int] = (1280, 720)
+
+    @property
+    def active(self) -> bool:
+        return self.remaining > 0.0 or len(self._particles) > 0
+
+    def _spawn_balloon(self, w: int, h: int, y_offset: float | None = None) -> None:
+        bw = random.randint(54, 96)
+        self._particles.append(
+            _BalloonParticle(
+                x=random.uniform(0.06 * w, 0.94 * w),
+                y=float(h + (y_offset if y_offset is not None else random.uniform(40.0, 120.0))),
+                vy=random.uniform(-195.0, -125.0),
+                width=bw,
+                color_idx=random.randrange(len(BALLOON_COLORS)),
+                age=0.0,
+                sway_amp=random.uniform(14.0, 32.0),
+                sway_freq=random.uniform(1.4, 2.6),
+                sway_phase=random.uniform(0.0, math.tau),
+                string_len=random.uniform(55.0, 95.0),
+            )
+        )
+
+    def trigger(self) -> None:
+        w, h = self._last_size
+        if self.remaining <= 0.0:
+            self.age = 0.0
+            self._spawn_accum = 0.0
+            for _ in range(10):
+                self._spawn_balloon(w, h, y_offset=random.uniform(35.0, 140.0))
+        self.remaining = self.DURATION
+
+    def clear(self) -> None:
+        self.remaining = 0.0
+        self._particles.clear()
+
+    def _get_cached_sprite(self, color_idx: int, raw_width: int) -> tuple[np.ndarray, np.ndarray]:
+        qw = max(24, ((raw_width + 4) // 8) * 8)
+        key = (color_idx, qw)
+        cached = self._sprite_cache.get(key)
+        if cached is not None:
+            return cached
+        base = self._base_sprites[color_idx]
+        qh = max(28, int(round(qw * base.shape[0] / base.shape[1])))
+        interp = cv2.INTER_AREA if qw < base.shape[1] else cv2.INTER_LINEAR
+        resized = cv2.resize(base, (qw, qh), interpolation=interp)
+        bgr_f = resized[..., :3].astype(np.float32)
+        alpha_f = resized[..., 3:4].astype(np.float32) / 255.0
+        self._sprite_cache[key] = (bgr_f, alpha_f)
+        return bgr_f, alpha_f
+
+    def update(self, dt: float, frame_w: int, frame_h: int) -> None:
+        self._last_size = (frame_w, frame_h)
+        if self.remaining > 0.0:
+            self.remaining = max(0.0, self.remaining - dt)
+            self.age += dt
+            self._spawn_accum += dt
+            while self._spawn_accum >= 0.28:
+                self._spawn_accum -= 0.28
+                if len(self._particles) < 28:
+                    self._spawn_balloon(frame_w, frame_h)
+
+        alive: list[_BalloonParticle] = []
+        for b in self._particles:
+            b.age += dt
+            b.x += math.cos(b.age * b.sway_freq + b.sway_phase) * b.sway_amp * dt
+            b.y += b.vy * dt
+            if b.y + b.string_len + b.width > -40:
+                alive.append(b)
+        self._particles = alive
+
+    def draw(self, canvas: np.ndarray) -> None:
+        if not self._particles:
+            return
+        fade_out = 1.0 if self.remaining > 0.6 or self.remaining <= 0.0 else max(0.25, self.remaining / 0.6)
+        for b in self._particles:
+            bgr_f, alpha_f = self._get_cached_sprite(b.color_idx, b.width)
+            bh, bw = bgr_f.shape[:2]
+            cx = int(b.x)
+            cy = int(b.y)
+
+            # Waving string beneath balloon knot
+            knot_y = cy + int(bh * 0.41)
+            pts: list[tuple[int, int]] = []
+            for step in range(6):
+                t = step / 5.0
+                sy = knot_y + int(t * b.string_len)
+                sx = cx + int(math.sin(b.age * 3.5 + b.sway_phase + t * 4.2) * (5.0 * t))
+                pts.append((sx, sy))
+            cv2.polylines(
+                canvas,
+                [np.array(pts, dtype=np.int32)],
+                False,
+                (225, 225, 230),
+                1,
+                cv2.LINE_AA,
+            )
+
+            _blend_bgra_sprite(canvas, bgr_f, alpha_f, cx, cy, opacity=fade_out)
+
+
 class EffectsManager:
     """Coordinates gesture effects and composites them with person segmentation."""
 
@@ -690,6 +881,7 @@ class EffectsManager:
         self.hearts = HeartsEffect()
         self.fireworks = FireworksEffect()
         self.lasers = LaserEffect()
+        self.balloons = BalloonsEffect()
         self._last_size: tuple[int, int] = (1280, 720)
         self._cloud_grad_cache: dict[int, np.ndarray] = {}
 
@@ -705,12 +897,15 @@ class EffectsManager:
             self.fireworks.trigger()
         elif name == "lasers":
             self.lasers.trigger()
+        elif name == "balloons":
+            self.balloons.trigger()
 
     def clear(self) -> None:
         self.rain.clear()
         self.hearts.clear()
         self.fireworks.clear()
         self.lasers.clear()
+        self.balloons.clear()
 
     def active_effect_names(self) -> list[str]:
         names: list[str] = []
@@ -722,6 +917,8 @@ class EffectsManager:
             names.append("Fireworks")
         if self.lasers.active:
             names.append("Lasers")
+        if self.balloons.active:
+            names.append("Balloons")
         return names
 
     def update(self, dt: float, frame_w: int, frame_h: int) -> None:
@@ -731,6 +928,7 @@ class EffectsManager:
         self.hearts.update(dt)
         self.fireworks.update(dt, frame_w, frame_h)
         self.lasers.update(dt)
+        self.balloons.update(dt, frame_w, frame_h)
 
     def _get_cloud_grad(self, height: int) -> np.ndarray:
         grad = self._cloud_grad_cache.get(height)
@@ -773,13 +971,14 @@ class EffectsManager:
         hearts_active = self.hearts.active
         fw_active = self.fireworks.active
         lasers_active = self.lasers.active
+        balloons_active = self.balloons.active
 
         # Zero-cost fast path when idle
-        if not (rain_active or hearts_active or fw_active or lasers_active):
+        if not (rain_active or hearts_active or fw_active or lasers_active or balloons_active):
             return frame_bgr
 
-        # Hearts-only fast path (skip full-frame segmentation float blending)
-        if hearts_active and not (rain_active or fw_active or lasers_active):
+        # Foreground-only fast path (skip full-frame segmentation float blending)
+        if not (rain_active or fw_active or lasers_active):
             out = frame_bgr.copy()
             heart_glow = self.hearts.glow_strength()
             if heart_glow > 0.01:
@@ -787,7 +986,10 @@ class EffectsManager:
                 rosy_g = int(255 * 0.03 * heart_glow)
                 rosy_r = int(255 * 0.13 * heart_glow)
                 cv2.add(out, (rosy_b, rosy_g, rosy_r, 0), dst=out)
-            self.hearts.draw(out)
+            if balloons_active:
+                self.balloons.draw(out)
+            if hearts_active:
+                self.hearts.draw(out)
             return out
 
         bg = frame_bgr.copy()
@@ -827,6 +1029,9 @@ class EffectsManager:
         # 3. Foreground effects (in front of people)
         if rain_active:
             self.rain.draw_layer(out, foreground=True)
+
+        if balloons_active:
+            self.balloons.draw(out)
 
         if hearts_active:
             self.hearts.draw(out)
