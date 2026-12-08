@@ -1,6 +1,6 @@
 # FaceTime-Style Gesture Reactions (Python + OpenCV + MediaPipe)
 
-Real-time webcam reaction effects inspired by iPhone/macOS FaceTime hand gestures. Uses MediaPipe `HandLandmarker` (up to 4 hands / multi-person) and `ImageSegmenter` (`selfie_segmenter_landscape`) so background effects like fireworks, lasers, rain, and snow layer naturally behind and around people.
+Real-time webcam reaction effects inspired by iPhone/macOS FaceTime hand gestures. Uses MediaPipe `HandLandmarker` (up to 4 hands / multi-person) and `ImageSegmenter` (`selfie_segmenter_landscape`) so background effects like fireworks, lasers, Matrix rain, rain, and snow layer naturally behind and around people.
 
 ## Gestures & Effects
 
@@ -13,6 +13,8 @@ Real-time webcam reaction effects inspired by iPhone/macOS FaceTime hand gesture
 | **1 Peace Sign** | Floating 3D Party Balloons | `5` | Foreground |
 | **2 Peace Signs** | Tumbling Party Confetti | `6` | Foreground |
 | **2 Open Palms** | Winter Snowfall | `7` | Background + Foreground |
+| **1 OK Sign** | Twinkling Golden Sparkles | `8` | Foreground |
+| **2 Pointing Up** | Cyberpunk Matrix Digital Rain | `9` | Behind segmented person(s) |
 
 ## Installation
 
@@ -39,11 +41,19 @@ python main.py --video path\to\video.mp4
 
 ### Keyboard Controls
 
-- `1`–`7`: Manually trigger Rain / Hearts / Fireworks / Lasers / Balloons / Confetti / Snow
+- `1`–`9`: Manually trigger Rain / Hearts / Fireworks / Lasers / Balloons / Confetti / Snow / Sparkles / Matrix
+- `S`: Save a PNG screenshot to `captures/`
+- `R`: Start / stop recording an MP4 video to `captures/`
 - `C`: Clear all active effects
 - `H`: Toggle hand landmark skeleton overlay
 - `M`: Toggle bottom-right PiP segmentation mask preview
 - `Q` / `ESC`: Quit
+
+## Running Tests
+
+```powershell
+python -m unittest discover -s tests -v
+```
 
 ## Windows Webcam Troubleshooting
 
