@@ -1267,6 +1267,119 @@ class SparklesEffect:
         cv2.addWeighted(canvas, 1.0, glow, 0.75, 0.0, dst=canvas)
 
 
+MATRIX_CHARS = "0123456789ABCDEF@#$%&*+=-<>"
+
+
+@dataclass
+class _MatrixColumn:
+    x: int
+    y: float
+    speed: float
+    trail_len: int
+    glyph_seed: int
+
+
+class MatrixEffect:
+    """Cyberpunk Matrix neon-green digital rain rendered behind people."""
+
+    DURATION = 6.5
+    ROW_STEP = 18
+
+    def __init__(self) -> None:
+        self.remaining = 0.0
+        self.age = 0.0
+        self._columns: list[_MatrixColumn] = []
+        self._initialized_dims: tuple[int, int] | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.remaining > 0.0
+
+    def trigger(self) -> None:
+        if self.remaining <= 0.0:
+            self.age = 0.0
+            self._initialized_dims = None
+        self.remaining = self.DURATION
+
+    def clear(self) -> None:
+        self.remaining = 0.0
+
+    def _ensure_columns(self, w: int, h: int) -> None:
+        if self._initialized_dims == (w, h) and self._columns:
+            return
+        self._initialized_dims = (w, h)
+        num_cols = max(24, min(48, w // 22))
+        col_step = w / num_cols
+        self._columns = [
+            _MatrixColumn(
+                x=int(i * col_step + col_step * 0.25),
+                y=random.uniform(-0.6 * h, 0.9 * h),
+                speed=random.uniform(190.0, 390.0),
+                trail_len=random.randint(8, 16),
+                glyph_seed=random.randint(0, 999),
+            )
+            for i in range(num_cols)
+        ]
+
+    def update(self, dt: float, frame_w: int, frame_h: int) -> None:
+        if not self.active:
+            return
+        self._ensure_columns(frame_w, frame_h)
+        self.remaining = max(0.0, self.remaining - dt)
+        self.age += dt
+        for col in self._columns:
+            col.y += col.speed * dt
+            if col.y - col.trail_len * self.ROW_STEP > frame_h + 20:
+                col.y = random.uniform(-140.0, -10.0)
+                col.speed = random.uniform(190.0, 390.0)
+                col.trail_len = random.randint(8, 16)
+
+    def darken_strength(self) -> float:
+        if not self.active:
+            return 0.0
+        fade_in = min(1.0, self.age / 0.35)
+        fade_out = min(1.0, self.remaining / 0.75)
+        return fade_in * fade_out
+
+    def draw_background(self, bg_canvas: np.ndarray) -> None:
+        s = self.darken_strength()
+        if s <= 0.01 or not self._columns:
+            return
+
+        h, w = bg_canvas.shape[:2]
+        fx = np.zeros((h, w, 3), dtype=np.uint8)
+        tick = int(self.age * 11.0)
+        n_chars = len(MATRIX_CHARS)
+
+        for col in self._columns:
+            head_row = int(col.y // self.ROW_STEP)
+            for offset in range(col.trail_len):
+                gy = (head_row - offset) * self.ROW_STEP
+                if gy < -10 or gy > h + 16:
+                    continue
+                ch = MATRIX_CHARS[(col.glyph_seed + head_row - offset + (tick if offset < 2 else 0)) % n_chars]
+                if offset == 0:
+                    color = (int(220 * s), int(255 * s), int(220 * s))
+                else:
+                    fade = max(0.12, 1.0 - offset / col.trail_len)
+                    color = (int(20 * fade * s), int(235 * fade * s), int(60 * fade * s))
+                cv2.putText(
+                    fx,
+                    ch,
+                    (col.x, gy),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.52,
+                    color,
+                    1,
+                    cv2.LINE_AA,
+                )
+
+        small = cv2.resize(fx, (max(1, w // 2), max(1, h // 2)), interpolation=cv2.INTER_LINEAR)
+        glow = cv2.resize(cv2.GaussianBlur(small, (0, 0), sigmaX=5.0, sigmaY=5.0), (w, h), interpolation=cv2.INTER_LINEAR)
+        cv2.add(bg_canvas, fx, dst=bg_canvas)
+        cv2.addWeighted(bg_canvas, 1.0, glow, 0.75, 0.0, dst=bg_canvas)
+
+
 class EffectsManager:
     """Coordinates gesture effects and composites them with person segmentation."""
 
@@ -1279,6 +1392,7 @@ class EffectsManager:
         self.confetti = ConfettiEffect()
         self.snow = SnowEffect()
         self.sparkles = SparklesEffect()
+        self.matrix = MatrixEffect()
         self._last_size: tuple[int, int] = (1280, 720)
         self._cloud_grad_cache: dict[int, np.ndarray] = {}
 
@@ -1302,6 +1416,8 @@ class EffectsManager:
             self.snow.trigger()
         elif name == "sparkles":
             self.sparkles.trigger()
+        elif name == "matrix":
+            self.matrix.trigger()
 
     def clear(self) -> None:
         self.rain.clear()
@@ -1312,6 +1428,7 @@ class EffectsManager:
         self.confetti.clear()
         self.snow.clear()
         self.sparkles.clear()
+        self.matrix.clear()
 
     def active_effect_names(self) -> list[str]:
         names: list[str] = []
@@ -1331,6 +1448,8 @@ class EffectsManager:
             names.append("Snow")
         if self.sparkles.active:
             names.append("Sparkles")
+        if self.matrix.active:
+            names.append("Matrix")
         return names
 
     def update(self, dt: float, frame_w: int, frame_h: int) -> None:
@@ -1344,6 +1463,7 @@ class EffectsManager:
         self.confetti.update(dt, frame_w, frame_h)
         self.snow.update(dt, frame_w, frame_h)
         self.sparkles.update(dt, frame_w, frame_h)
+        self.matrix.update(dt, frame_w, frame_h)
 
     def _get_cloud_grad(self, height: int) -> np.ndarray:
         grad = self._cloud_grad_cache.get(height)
@@ -1390,6 +1510,7 @@ class EffectsManager:
         confetti_active = self.confetti.active
         snow_active = self.snow.active
         sparkles_active = self.sparkles.active
+        matrix_active = self.matrix.active
 
         # Zero-cost fast path when idle
         if not (
@@ -1401,11 +1522,12 @@ class EffectsManager:
             or confetti_active
             or snow_active
             or sparkles_active
+            or matrix_active
         ):
             return frame_bgr
 
         # Foreground-only fast path (skip full-frame segmentation float blending)
-        if not (rain_active or fw_active or lasers_active or snow_active):
+        if not (rain_active or fw_active or lasers_active or snow_active or matrix_active):
             out = frame_bgr.copy()
             heart_glow = self.hearts.glow_strength()
             if heart_glow > 0.01:
@@ -1441,9 +1563,16 @@ class EffectsManager:
                 cv2.add(bg, (int(28.0 * snow_s), int(14.0 * snow_s), int(6.0 * snow_s), 0), dst=bg)
                 self.snow.draw_layer(bg, foreground=False)
 
-        bg_darken = max(self.fireworks.darken_strength() * 0.72, self.lasers.strength() * 0.78)
+        bg_darken = max(
+            self.fireworks.darken_strength() * 0.72,
+            self.lasers.strength() * 0.78,
+            self.matrix.darken_strength() * 0.78,
+        )
         if bg_darken > 0.01:
             bg = cv2.convertScaleAbs(bg, alpha=max(0.0, 1.0 - bg_darken), beta=0)
+
+        if matrix_active:
+            self.matrix.draw_background(bg)
 
         if fw_active:
             self.fireworks.draw_background(bg)
