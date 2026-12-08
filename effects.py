@@ -1137,6 +1137,136 @@ class SnowEffect:
         cv2.addWeighted(overlay, alpha, canvas, 1.0 - alpha, 0.0, dst=canvas)
 
 
+SPARKLE_COLORS: tuple[tuple[int, int, int], ...] = (
+    (115, 225, 255),  # Warm Gold
+    (255, 255, 255),  # Pure White
+    (185, 240, 255),  # Champagne
+    (255, 235, 175),  # Pastel Cyan
+    (205, 185, 255),  # Soft Pink
+)
+
+
+@dataclass
+class _Sparkle:
+    x: float
+    y: float
+    vy: float
+    max_radius: float
+    age: float
+    lifetime: float
+    color: tuple[int, int, int]
+
+
+class SparklesEffect:
+    """Twinkling 4-point golden star flares with soft glow."""
+
+    DURATION = 6.0
+
+    def __init__(self) -> None:
+        self._stars: list[_Sparkle] = []
+        self.remaining = 0.0
+        self.age = 0.0
+        self._spawn_accum = 0.0
+        self._last_size: tuple[int, int] = (1280, 720)
+
+    @property
+    def active(self) -> bool:
+        return self.remaining > 0.0 or len(self._stars) > 0
+
+    def _spawn_star(self, w: int, h: int, stagger: bool = False) -> None:
+        lifetime = random.uniform(0.85, 1.55)
+        self._stars.append(
+            _Sparkle(
+                x=random.uniform(0.04 * w, 0.96 * w),
+                y=random.uniform(0.06 * h, 0.94 * h),
+                vy=random.uniform(-22.0, -8.0),
+                max_radius=random.uniform(11.0, 24.0),
+                age=random.uniform(0.0, lifetime * 0.5) if stagger else 0.0,
+                lifetime=lifetime,
+                color=random.choice(SPARKLE_COLORS),
+            )
+        )
+
+    def trigger(self) -> None:
+        w, h = self._last_size
+        if self.remaining <= 0.0:
+            self.age = 0.0
+            self._spawn_accum = 0.0
+            for _ in range(32):
+                self._spawn_star(w, h, stagger=True)
+        self.remaining = self.DURATION
+
+    def clear(self) -> None:
+        self.remaining = 0.0
+        self._stars.clear()
+
+    def update(self, dt: float, frame_w: int, frame_h: int) -> None:
+        self._last_size = (frame_w, frame_h)
+        if self.remaining > 0.0:
+            self.remaining = max(0.0, self.remaining - dt)
+            self.age += dt
+            self._spawn_accum += dt
+            while self._spawn_accum >= 0.055:
+                self._spawn_accum -= 0.055
+                if len(self._stars) < 48:
+                    self._spawn_star(frame_w, frame_h, stagger=False)
+
+        alive: list[_Sparkle] = []
+        for s in self._stars:
+            s.age += dt
+            if s.age >= s.lifetime:
+                continue
+            s.y += s.vy * dt
+            alive.append(s)
+        self._stars = alive
+
+    def draw(self, canvas: np.ndarray) -> None:
+        if not self._stars:
+            return
+        h, w = canvas.shape[:2]
+        fx = np.zeros((h, w, 3), dtype=np.uint8)
+
+        for s in self._stars:
+            progress = s.age / s.lifetime
+            pulse = math.sin(progress * math.pi)
+            if pulse <= 0.04:
+                continue
+
+            cx, cy = int(s.x), int(s.y)
+            r_main = max(3, int(s.max_radius * pulse))
+            r_diag = max(2, int(r_main * 0.48))
+            col = (
+                int(s.color[0] * pulse),
+                int(s.color[1] * pulse),
+                int(s.color[2] * pulse),
+            )
+
+            # Soft center glow + 4-point tapered star flare
+            cv2.circle(fx, (cx, cy), max(2, r_main // 4), col, -1, cv2.LINE_AA)
+            h_star = np.array(
+                [
+                    [cx - r_main, cy],
+                    [cx - max(1, r_main // 5), cy - max(1, r_main // 6)],
+                    [cx, cy - r_main],
+                    [cx + max(1, r_main // 5), cy - max(1, r_main // 6)],
+                    [cx + r_main, cy],
+                    [cx + max(1, r_main // 5), cy + max(1, r_main // 6)],
+                    [cx, cy + r_main],
+                    [cx - max(1, r_main // 5), cy + max(1, r_main // 6)],
+                ],
+                dtype=np.int32,
+            )
+            cv2.fillPoly(fx, [h_star], col, cv2.LINE_AA)
+            cv2.line(fx, (cx - r_diag, cy - r_diag), (cx + r_diag, cy + r_diag), col, 1, cv2.LINE_AA)
+            cv2.line(fx, (cx - r_diag, cy + r_diag), (cx + r_diag, cy - r_diag), col, 1, cv2.LINE_AA)
+            cv2.circle(fx, (cx, cy), max(1, r_main // 6), (255, 255, 255), -1, cv2.LINE_AA)
+
+        small = cv2.resize(fx, (max(1, w // 2), max(1, h // 2)), interpolation=cv2.INTER_LINEAR)
+        glow = cv2.resize(cv2.GaussianBlur(small, (0, 0), sigmaX=5.0, sigmaY=5.0), (w, h), interpolation=cv2.INTER_LINEAR)
+        cv2.add(canvas, fx, dst=canvas)
+        cv2.addWeighted(canvas, 1.0, glow, 0.75, 0.0, dst=canvas)
+
+
 class EffectsManager:
     """Coordinates gesture effects and composites them with person segmentation."""
 
@@ -1148,6 +1278,7 @@ class EffectsManager:
         self.balloons = BalloonsEffect()
         self.confetti = ConfettiEffect()
         self.snow = SnowEffect()
+        self.sparkles = SparklesEffect()
         self._last_size: tuple[int, int] = (1280, 720)
         self._cloud_grad_cache: dict[int, np.ndarray] = {}
 
@@ -1169,6 +1300,8 @@ class EffectsManager:
             self.confetti.trigger()
         elif name == "snow":
             self.snow.trigger()
+        elif name == "sparkles":
+            self.sparkles.trigger()
 
     def clear(self) -> None:
         self.rain.clear()
@@ -1178,6 +1311,7 @@ class EffectsManager:
         self.balloons.clear()
         self.confetti.clear()
         self.snow.clear()
+        self.sparkles.clear()
 
     def active_effect_names(self) -> list[str]:
         names: list[str] = []
@@ -1195,6 +1329,8 @@ class EffectsManager:
             names.append("Confetti")
         if self.snow.active:
             names.append("Snow")
+        if self.sparkles.active:
+            names.append("Sparkles")
         return names
 
     def update(self, dt: float, frame_w: int, frame_h: int) -> None:
@@ -1207,6 +1343,7 @@ class EffectsManager:
         self.balloons.update(dt, frame_w, frame_h)
         self.confetti.update(dt, frame_w, frame_h)
         self.snow.update(dt, frame_w, frame_h)
+        self.sparkles.update(dt, frame_w, frame_h)
 
     def _get_cloud_grad(self, height: int) -> np.ndarray:
         grad = self._cloud_grad_cache.get(height)
@@ -1252,9 +1389,19 @@ class EffectsManager:
         balloons_active = self.balloons.active
         confetti_active = self.confetti.active
         snow_active = self.snow.active
+        sparkles_active = self.sparkles.active
 
         # Zero-cost fast path when idle
-        if not (rain_active or hearts_active or fw_active or lasers_active or balloons_active or confetti_active or snow_active):
+        if not (
+            rain_active
+            or hearts_active
+            or fw_active
+            or lasers_active
+            or balloons_active
+            or confetti_active
+            or snow_active
+            or sparkles_active
+        ):
             return frame_bgr
 
         # Foreground-only fast path (skip full-frame segmentation float blending)
@@ -1270,6 +1417,8 @@ class EffectsManager:
                 self.balloons.draw(out)
             if confetti_active:
                 self.confetti.draw(out)
+            if sparkles_active:
+                self.sparkles.draw(out)
             if hearts_active:
                 self.hearts.draw(out)
             return out
@@ -1328,6 +1477,9 @@ class EffectsManager:
 
         if confetti_active:
             self.confetti.draw(out)
+
+        if sparkles_active:
+            self.sparkles.draw(out)
 
         if hearts_active:
             self.hearts.draw(out)
