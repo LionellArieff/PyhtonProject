@@ -801,7 +801,7 @@ class BalloonsEffect:
             self.age = 0.0
             self._spawn_accum = 0.0
             for _ in range(10):
-                self._spawn_balloon(w, h, y_offset=random.uniform(35.0, 140.0))
+                self._spawn_balloon(w, h, y_offset=random.uniform(-15.0, 65.0))
         self.remaining = self.DURATION
 
     def clear(self) -> None:
@@ -873,6 +873,167 @@ class BalloonsEffect:
             _blend_bgra_sprite(canvas, bgr_f, alpha_f, cx, cy, opacity=fade_out)
 
 
+CONFETTI_COLORS: tuple[tuple[int, int, int], ...] = (
+    (60, 75, 255),    # Red-Coral
+    (45, 220, 255),   # Gold Yellow
+    (255, 210, 50),   # Cyan Blue
+    (115, 245, 95),   # Lime Mint
+    (210, 75, 255),   # Magenta
+    (255, 115, 165),  # Lavender Pink
+    (55, 155, 255),   # Tangerine
+)
+
+
+@dataclass
+class _ConfettiPiece:
+    x: float
+    y: float
+    vx: float
+    vy: float
+    width: float
+    height: float
+    angle: float
+    spin_speed: float
+    flip_angle: float
+    flip_speed: float
+    sway_phase: float
+    color: tuple[int, int, int]
+    age: float
+    lifetime: float
+
+
+class ConfettiEffect:
+    """Bursting party confetti ribbons with 3D flip and rotation."""
+
+    DURATION = 6.0
+
+    def __init__(self) -> None:
+        self._pieces: list[_ConfettiPiece] = []
+        self.remaining = 0.0
+        self.age = 0.0
+        self._spawn_accum = 0.0
+        self._last_size: tuple[int, int] = (1280, 720)
+
+    @property
+    def active(self) -> bool:
+        return self.remaining > 0.0 or len(self._pieces) > 0
+
+    def _spawn_piece(self, w: int, h: int, burst_mode: bool = True) -> None:
+        if burst_mode:
+            side = random.choice((-1, 0, 1))
+            if side == -1:
+                x = random.uniform(0.0, 0.16 * w)
+                y = random.uniform(0.05 * h, 0.35 * h)
+                vx = random.uniform(140.0, 420.0)
+                vy = random.uniform(-240.0, 40.0)
+            elif side == 1:
+                x = random.uniform(0.84 * w, float(w))
+                y = random.uniform(0.05 * h, 0.35 * h)
+                vx = random.uniform(-420.0, -140.0)
+                vy = random.uniform(-240.0, 40.0)
+            else:
+                x = random.uniform(0.10 * w, 0.90 * w)
+                y = random.uniform(-25.0, 0.12 * h)
+                vx = random.uniform(-160.0, 160.0)
+                vy = random.uniform(30.0, 210.0)
+        else:
+            x = random.uniform(0.04 * w, 0.96 * w)
+            y = random.uniform(-30.0, -5.0)
+            vx = random.uniform(-65.0, 65.0)
+            vy = random.uniform(80.0, 190.0)
+
+        self._pieces.append(
+            _ConfettiPiece(
+                x=x,
+                y=y,
+                vx=vx,
+                vy=vy,
+                width=random.uniform(9.0, 16.0),
+                height=random.uniform(5.0, 9.0),
+                angle=random.uniform(0.0, math.tau),
+                spin_speed=random.uniform(-7.0, 7.0),
+                flip_angle=random.uniform(0.0, math.tau),
+                flip_speed=random.uniform(5.0, 11.0),
+                sway_phase=random.uniform(0.0, math.tau),
+                color=random.choice(CONFETTI_COLORS),
+                age=0.0,
+                lifetime=random.uniform(3.4, 5.4),
+            )
+        )
+
+    def trigger(self) -> None:
+        w, h = self._last_size
+        if self.remaining <= 0.0:
+            self.age = 0.0
+            self._spawn_accum = 0.0
+        self.remaining = self.DURATION
+        for _ in range(120):
+            self._spawn_piece(w, h, burst_mode=True)
+        if len(self._pieces) > 220:
+            self._pieces = self._pieces[-220:]
+
+    def clear(self) -> None:
+        self.remaining = 0.0
+        self._pieces.clear()
+
+    def update(self, dt: float, frame_w: int, frame_h: int) -> None:
+        self._last_size = (frame_w, frame_h)
+        if self.remaining > 0.0:
+            self.remaining = max(0.0, self.remaining - dt)
+            self.age += dt
+            if self.remaining > self.DURATION - 2.2:
+                self._spawn_accum += dt
+                while self._spawn_accum >= 0.06:
+                    self._spawn_accum -= 0.06
+                    if len(self._pieces) < 200:
+                        self._spawn_piece(frame_w, frame_h, burst_mode=False)
+
+        drag = math.exp(-1.5 * dt)
+        alive: list[_ConfettiPiece] = []
+        for p in self._pieces:
+            p.age += dt
+            if p.age >= p.lifetime or p.y > frame_h + 30:
+                continue
+            p.vx *= drag
+            p.vy = min(260.0, p.vy * drag + 220.0 * dt)
+            flutter = math.sin(p.age * 5.2 + p.sway_phase) * 48.0
+            p.x += (p.vx + flutter) * dt
+            p.y += p.vy * dt
+            p.angle += p.spin_speed * dt
+            p.flip_angle += p.flip_speed * dt
+            alive.append(p)
+        self._pieces = alive
+
+    def draw(self, canvas: np.ndarray) -> None:
+        if not self._pieces:
+            return
+        for p in self._pieces:
+            hw = p.width * 0.5
+            hh = max(1.2, p.height * 0.5 * abs(math.cos(p.flip_angle)))
+            cos_a = math.cos(p.angle)
+            sin_a = math.sin(p.angle)
+
+            dx_w, dy_w = hw * cos_a, hw * sin_a
+            dx_h, dy_h = -hh * sin_a, hh * cos_a
+
+            pts = np.array(
+                [
+                    [int(p.x - dx_w - dx_h), int(p.y - dy_w - dy_h)],
+                    [int(p.x + dx_w - dx_h), int(p.y + dy_w - dy_h)],
+                    [int(p.x + dx_w + dx_h), int(p.y + dy_w + dy_h)],
+                    [int(p.x - dx_w + dx_h), int(p.y - dy_w + dy_h)],
+                ],
+                dtype=np.int32,
+            )
+            shade = 0.65 + 0.35 * abs(math.cos(p.flip_angle))
+            col = (
+                int(p.color[0] * shade),
+                int(p.color[1] * shade),
+                int(p.color[2] * shade),
+            )
+            cv2.fillConvexPoly(canvas, pts, col, cv2.LINE_AA)
+
+
 class EffectsManager:
     """Coordinates gesture effects and composites them with person segmentation."""
 
@@ -882,6 +1043,7 @@ class EffectsManager:
         self.fireworks = FireworksEffect()
         self.lasers = LaserEffect()
         self.balloons = BalloonsEffect()
+        self.confetti = ConfettiEffect()
         self._last_size: tuple[int, int] = (1280, 720)
         self._cloud_grad_cache: dict[int, np.ndarray] = {}
 
@@ -899,6 +1061,8 @@ class EffectsManager:
             self.lasers.trigger()
         elif name == "balloons":
             self.balloons.trigger()
+        elif name == "confetti":
+            self.confetti.trigger()
 
     def clear(self) -> None:
         self.rain.clear()
@@ -906,6 +1070,7 @@ class EffectsManager:
         self.fireworks.clear()
         self.lasers.clear()
         self.balloons.clear()
+        self.confetti.clear()
 
     def active_effect_names(self) -> list[str]:
         names: list[str] = []
@@ -919,6 +1084,8 @@ class EffectsManager:
             names.append("Lasers")
         if self.balloons.active:
             names.append("Balloons")
+        if self.confetti.active:
+            names.append("Confetti")
         return names
 
     def update(self, dt: float, frame_w: int, frame_h: int) -> None:
@@ -929,6 +1096,7 @@ class EffectsManager:
         self.fireworks.update(dt, frame_w, frame_h)
         self.lasers.update(dt)
         self.balloons.update(dt, frame_w, frame_h)
+        self.confetti.update(dt, frame_w, frame_h)
 
     def _get_cloud_grad(self, height: int) -> np.ndarray:
         grad = self._cloud_grad_cache.get(height)
@@ -972,9 +1140,10 @@ class EffectsManager:
         fw_active = self.fireworks.active
         lasers_active = self.lasers.active
         balloons_active = self.balloons.active
+        confetti_active = self.confetti.active
 
         # Zero-cost fast path when idle
-        if not (rain_active or hearts_active or fw_active or lasers_active or balloons_active):
+        if not (rain_active or hearts_active or fw_active or lasers_active or balloons_active or confetti_active):
             return frame_bgr
 
         # Foreground-only fast path (skip full-frame segmentation float blending)
@@ -988,6 +1157,8 @@ class EffectsManager:
                 cv2.add(out, (rosy_b, rosy_g, rosy_r, 0), dst=out)
             if balloons_active:
                 self.balloons.draw(out)
+            if confetti_active:
+                self.confetti.draw(out)
             if hearts_active:
                 self.hearts.draw(out)
             return out
@@ -1032,6 +1203,9 @@ class EffectsManager:
 
         if balloons_active:
             self.balloons.draw(out)
+
+        if confetti_active:
+            self.confetti.draw(out)
 
         if hearts_active:
             self.hearts.draw(out)
